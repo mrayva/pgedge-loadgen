@@ -37,6 +37,8 @@ var (
 	runThinkTimeMin       int
 	runThinkTimeMax       int
 	runNoMaintainSize     bool
+	runWarehouseMin       int
+	runWarehouseMax       int
 )
 
 var runCmd = &cobra.Command{
@@ -80,6 +82,17 @@ func init() {
 		"maximum think time between queries in milliseconds (session mode only)")
 	runCmd.Flags().BoolVar(&runNoMaintainSize, "no-maintain-size", false,
 		"disable automatic cleanup of old data to maintain target database size")
+	runCmd.Flags().IntVar(&runWarehouseMin, "warehouse-min", 0,
+		"wholesale app only: restrict generated transactions to warehouse "+
+			"IDs >= this value (0 = no restriction). Use with --warehouse-max "+
+			"to partition workload by warehouse across multiple independently"+
+			"-writing nodes in a multi-master setup, e.g. Spock active-active "+
+			"-- without partitioning, concurrent nodes can race to claim the "+
+			"same district's next order ID and diverge")
+	runCmd.Flags().IntVar(&runWarehouseMax, "warehouse-max", 0,
+		"wholesale app only: restrict generated transactions to warehouse "+
+			"IDs <= this value (0 = no restriction, i.e. the actual warehouse "+
+			"count)")
 }
 
 func runRun(cmd *cobra.Command, args []string) error {
@@ -124,6 +137,18 @@ func runRun(cmd *cobra.Command, args []string) error {
 	application, err := apps.Get(cfg.App)
 	if err != nil {
 		return err
+	}
+
+	if runWarehouseMin > 0 || runWarehouseMax > 0 {
+		type warehouseRangeSetter interface {
+			SetWarehouseRange(min, max int)
+		}
+		wr, ok := application.(warehouseRangeSetter)
+		if !ok {
+			return fmt.Errorf(
+				"--warehouse-min/--warehouse-max are only supported by the wholesale app")
+		}
+		wr.SetWarehouseRange(runWarehouseMin, runWarehouseMax)
 	}
 
 	// Connect to database for metadata check (single connection, not pool)

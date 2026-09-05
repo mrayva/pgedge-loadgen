@@ -20,7 +20,9 @@ import (
 
 // App implements the wholesale supplier application (TPC-C based).
 type App struct {
-	executor *QueryExecutor
+	executor     *QueryExecutor
+	warehouseMin int
+	warehouseMax int
 }
 
 // New creates a new wholesale application.
@@ -101,7 +103,8 @@ func (a *App) ExecuteQuery(ctx context.Context, pool *pgxpool.Pool) apps.QueryRe
 	// Initialize executor if needed (lazy initialization to get warehouse count)
 	if a.executor == nil {
 		numWarehouses := a.getWarehouseCount(ctx, pool)
-		a.executor = NewQueryExecutor(numWarehouses)
+		wMin, wMax := a.warehouseRange(numWarehouses)
+		a.executor = NewQueryExecutor(wMin, wMax)
 	}
 	return a.executor.ExecuteRandomQuery(ctx, pool)
 }
@@ -111,9 +114,35 @@ func (a *App) ExecuteQueryConn(ctx context.Context, conn *pgx.Conn) apps.QueryRe
 	// Initialize executor if needed (lazy initialization to get warehouse count)
 	if a.executor == nil {
 		numWarehouses := a.getWarehouseCountConn(ctx, conn)
-		a.executor = NewQueryExecutor(numWarehouses)
+		wMin, wMax := a.warehouseRange(numWarehouses)
+		a.executor = NewQueryExecutor(wMin, wMax)
 	}
 	return a.executor.ExecuteRandomQuery(ctx, conn)
+}
+
+// SetWarehouseRange restricts generated transactions to warehouse IDs in
+// [min, max] (inclusive). A value of 0 for either bound leaves that bound
+// unrestricted (defaulting to 1 for min, or the actual warehouse count for
+// max). See NewQueryExecutor for why this matters in a multi-master setup.
+//
+// This is picked up via an optional interface by the "run" CLI command's
+// --warehouse-min/--warehouse-max flags; other apps don't implement it.
+func (a *App) SetWarehouseRange(min, max int) {
+	a.warehouseMin = min
+	a.warehouseMax = max
+}
+
+// warehouseRange resolves the configured (possibly partial) warehouse
+// restriction against the actual warehouse count in the database.
+func (a *App) warehouseRange(numWarehouses int) (int, int) {
+	wMin, wMax := 1, numWarehouses
+	if a.warehouseMin > 0 {
+		wMin = a.warehouseMin
+	}
+	if a.warehouseMax > 0 {
+		wMax = a.warehouseMax
+	}
+	return wMin, wMax
 }
 
 // RequiresPgvector returns true if the app needs pgvector extension.

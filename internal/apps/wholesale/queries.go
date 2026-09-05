@@ -22,15 +22,34 @@ import (
 
 // QueryExecutor executes wholesale queries.
 type QueryExecutor struct {
-	faker         *datagen.Faker
-	numWarehouses int
+	faker        *datagen.Faker
+	warehouseMin int
+	warehouseMax int
 }
 
-// NewQueryExecutor creates a new query executor.
-func NewQueryExecutor(numWarehouses int) *QueryExecutor {
+// NewQueryExecutor creates a new query executor that picks warehouse IDs
+// uniformly from [warehouseMin, warehouseMax] (inclusive) for every
+// transaction. Pass (1, numWarehouses) for the default, unrestricted
+// behavior.
+//
+// Restricting the range is what makes this workload safe to run
+// concurrently against multiple independently-writing nodes in a
+// multi-master (e.g. Spock active-active) setup: order IDs are generated
+// via `UPDATE district SET d_next_o_id = d_next_o_id + 1 ... RETURNING`,
+// which is only serialized against other writers *on the same node*
+// (via Postgres row locking). Two nodes racing to increment the same
+// district row concurrently can each read and use the same "next" order
+// ID before either write replicates to the other, corrupting both sides'
+// order/history data. Assigning each node its own exclusive warehouse
+// range (the standard TPC-C partitioning scheme) avoids any cross-node
+// contention on the same district row in the first place.
+func NewQueryExecutor(warehouseMin, warehouseMax int) *QueryExecutor {
+	warehouseMin = max(1, warehouseMin)
+	warehouseMax = max(warehouseMin, warehouseMax)
 	return &QueryExecutor{
-		faker:         datagen.NewFaker(),
-		numWarehouses: max(1, numWarehouses),
+		faker:        datagen.NewFaker(),
+		warehouseMin: warehouseMin,
+		warehouseMax: warehouseMax,
 	}
 }
 
@@ -70,7 +89,7 @@ func (e *QueryExecutor) selectQueryType() string {
 
 // New Order transaction
 func (e *QueryExecutor) executeNewOrder(ctx context.Context, db apps.DB) error {
-	wID := e.faker.Int(1, e.numWarehouses)
+	wID := e.faker.Int(e.warehouseMin, e.warehouseMax)
 	dID := e.faker.Int(1, 10)
 	cID := e.faker.Int(1, 3000)
 	olCnt := e.faker.Int(5, 15)
@@ -180,7 +199,7 @@ func (e *QueryExecutor) executeNewOrder(ctx context.Context, db apps.DB) error {
 
 // Payment transaction
 func (e *QueryExecutor) executePayment(ctx context.Context, db apps.DB) error {
-	wID := e.faker.Int(1, e.numWarehouses)
+	wID := e.faker.Int(e.warehouseMin, e.warehouseMax)
 	dID := e.faker.Int(1, 10)
 	cID := e.faker.Int(1, 3000)
 	amount := e.faker.Float64(1, 5000)
@@ -232,7 +251,7 @@ func (e *QueryExecutor) executePayment(ctx context.Context, db apps.DB) error {
 
 // Order Status transaction
 func (e *QueryExecutor) executeOrderStatus(ctx context.Context, db apps.DB) error {
-	wID := e.faker.Int(1, e.numWarehouses)
+	wID := e.faker.Int(e.warehouseMin, e.warehouseMax)
 	dID := e.faker.Int(1, 10)
 	cID := e.faker.Int(1, 3000)
 
@@ -286,7 +305,7 @@ func (e *QueryExecutor) executeOrderStatus(ctx context.Context, db apps.DB) erro
 
 // Delivery transaction
 func (e *QueryExecutor) executeDelivery(ctx context.Context, db apps.DB) error {
-	wID := e.faker.Int(1, e.numWarehouses)
+	wID := e.faker.Int(e.warehouseMin, e.warehouseMax)
 	carrierID := e.faker.Int(1, 10)
 
 	tx, err := db.Begin(ctx)
@@ -364,7 +383,7 @@ func (e *QueryExecutor) executeDelivery(ctx context.Context, db apps.DB) error {
 
 // Stock Level transaction
 func (e *QueryExecutor) executeStockLevel(ctx context.Context, db apps.DB) error {
-	wID := e.faker.Int(1, e.numWarehouses)
+	wID := e.faker.Int(e.warehouseMin, e.warehouseMax)
 	dID := e.faker.Int(1, 10)
 	threshold := e.faker.Int(10, 20)
 
